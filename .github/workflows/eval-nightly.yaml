@@ -1,0 +1,180 @@
+name: Nightly Eval Run
+
+on:
+  # 02:00 IST = 20:30 UTC previous day
+  schedule:
+    - cron: "30 20 * * *"
+
+  # Allow manual re-runs for debugging
+  workflow_dispatch:
+    inputs:
+      filter:
+        description: "Scenario category filter (blank = all)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  id-token: write  # to fetch staging credentials from Secret Manager
+
+concurrency:
+  group: eval-nightly
+  cancel-in-progress: false
+
+env:
+  STAGING_API_URL: https://api-staging.janmitra
+
+jobs:
+  run-evals:
+    name: Run 50-scenario eval suite against staging
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@bd01503ad4f6e3671d4a06bdf7f09067dd94b2e6  # v4.2.0
+        with:
+          version: "0.4.30"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: uv sync --frozen --all-extras
+
+      - name: Authenticate to Google Cloud (fetch staging secrets)
+        uses: google-github-actions/auth@71fee32a0bb7e97b4d33d548e7d957010649d8fa  # v2.1.3
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_EVAL_SERVICE_ACCOUNT }}
+
+      - name: Pull eval env from Secret Manager
+        id: staging-env
+        uses: google-github-actions/get-secretmanager-secrets@dc1c8f04e60b4f70cac214df498b2f39b2edd804  # v2.2.2
+        with:
+          secrets: |-
+            anthropic_key:janmitra-staging/anthropic-api-key
+            database_url:janmitra-staging/eval-database-url
+
+      - name: Write .env.staging
+        run: |
+          cat > .env.staging <<EOF
+          ANTHROPIC_API_KEY=${{ steps.staging-env.outputs.anthropic_key }}
+          DATABASE_URL=${{ steps.staging-env.outputs.database_url }}
+          JANMITRA_API_BASE_URL=${{ env.STAGING_API_URL }}
+          JANMITRA_ENV=staging
+          EOF
+
+      - name: Run eval suite
+        id: eval
+        run: |
+          FILTER_ARG=""
+          if [ -n "${{ github.event.inputs.filter }}" ]; then
+            FILTER_ARG="--filter ${{ github.event.inputs.filter }}"
+          fi
+          uv run --env-file .env.staging python -m tests.eval.run_eval \
+            --real \
+            --output eval-results.json \
+            $FILTER_ARG
+          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+
+      - name: Upload eval results artifact
+        uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf3a  # v4.6.0
+        if: always()
+        with:
+          name: eval-results-${{ github.run_id }}
+          path: eval-results.json
+          retention-days: 30
+
+      - name: Check pass-rate regression vs previous run
+        id: regression
+        if: always()
+        run: |
+          # Parse current and previous pass rates from the JSON report.
+          # Exits 1 if the drop exceeds EVAL_REGRESSION_THRESHOLD (default 0.05).
+          python3 - <<'PYEOF'
+          import json, sys, os
+
+          try:
+              with open("eval-results.json") as f:
+                  data = json.load(f)
+          except FileNotFoundError:
+              print("No eval-results.json — skipping regression check")
+              sys.exit(0)
+
+          current_rate = data.get("pass_rate", 0.0)
+          previous_rate = float(os.environ.get("PREVIOUS_PASS_RATE", "0"))
+          threshold = float(os.environ.get("EVAL_REGRESSION_THRESHOLD", "0.05"))
+
+          drop = previous_rate - current_rate
+          print(f"Current pass rate:  {current_rate:.1%}")
+          print(f"Previous pass rate: {previous_rate:.1%}")
+          print(f"Drop:               {drop:.1%}  (threshold {threshold:.1%})")
+
+          # Write outputs for the Slack step
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write(f"current_rate={current_rate:.4f}\n")
+              fh.write(f"drop={drop:.4f}\n")
+              fh.write(f"regression={'true' if drop > threshold else 'false'}\n")
+
+          if drop > threshold:
+              print(f"::error::Eval regression detected: pass rate dropped {drop:.1%} "
+                    f"(threshold {threshold:.1%}). Previous={previous_rate:.1%} "
+                    f"Current={current_rate:.1%}")
+              sys.exit(1)
+          PYEOF
+        env:
+          # Previous pass rate injected by a repo variable (updated after each run)
+          PREVIOUS_PASS_RATE: ${{ vars.EVAL_PREVIOUS_PASS_RATE || '0' }}
+          EVAL_REGRESSION_THRESHOLD: ${{ vars.EVAL_REGRESSION_THRESHOLD || '0.05' }}
+
+      - name: Post Slack summary
+        if: always()
+        env:
+          SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK }}
+          CURRENT_RATE: ${{ steps.regression.outputs.current_rate }}
+          REGRESSION: ${{ steps.regression.outputs.regression }}
+          DROP: ${{ steps.regression.outputs.drop }}
+          EVAL_STATUS: ${{ steps.eval.conclusion }}
+        run: |
+          if [ -z "$SLACK_WEBHOOK" ]; then
+            echo "SLACK_WEBHOOK not set — skipping"
+            exit 0
+          fi
+
+          if [ "$EVAL_STATUS" = "success" ] && [ "$REGRESSION" != "true" ]; then
+            COLOR="good"
+            MSG="Nightly eval PASSED — pass rate ${CURRENT_RATE}"
+          elif [ "$REGRESSION" = "true" ]; then
+            COLOR="warning"
+            MSG="Nightly eval regression — pass rate dropped ${DROP} (now ${CURRENT_RATE})"
+          else
+            COLOR="danger"
+            MSG="Nightly eval FAILED — see artifact for details"
+          fi
+
+          curl -s -X POST "$SLACK_WEBHOOK" \
+            -H "Content-Type: application/json" \
+            -d "{
+              \"attachments\": [{
+                \"color\": \"${COLOR}\",
+                \"title\": \"JanMitra Evals — ${MSG}\",
+                \"fields\": [
+                  {\"title\": \"Run\", \"value\": \"${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}\", \"short\": false}
+                ]
+              }]
+            }"
+
+      - name: Update EVAL_PREVIOUS_PASS_RATE repo variable
+        if: steps.eval.conclusion == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CURRENT_RATE: ${{ steps.regression.outputs.current_rate }}
+        run: |
+          gh variable set EVAL_PREVIOUS_PASS_RATE \
+            --body "$CURRENT_RATE" \
+            --repo "${{ github.repository }}"

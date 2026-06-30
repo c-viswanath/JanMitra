@@ -1,0 +1,51 @@
+# Git
+.git/
+.gitignore
+.gitattributes
+
+# Python virtualenvs and caches
+.venv/
+venv/
+env/
+__pycache__/
+*.pyc
+*.pyo
+.ruff_cache/
+.mypy_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Env files (never bake secrets into images)
+.env
+.env.local
+.env.*.local
+
+# Node
+node_modules/
+
+# Local docker volume mounts
+postgres-data/
+redis-data/
+minio-data/
+ollama-data/
+langfuse-data/
+
+# Model / HF caches
+model-cache/
+hf-cache/
+.cache/
+
+# OS / IDE
+.DS_Store
+.idea/
+.vscode/
+
+# Build artifacts
+dist/
+build/
+*.egg-info/
+
+# Logs
+*.log
+logs/

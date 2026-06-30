@@ -1,0 +1,85 @@
+# Staging overrides — GKE Autopilot, asia-south1, janmitra-staging project
+# Usage: helm upgrade janmitra helm/janmitra -f values.yaml -f values.staging.yaml \
+#          --set global.imageTag=$(git rev-parse --short HEAD)
+
+global:
+  imageRegistry: "asia-south1-docker.pkg.dev/janmitra-staging/janmitra-images"
+  # imageTag: set by CI via --set global.imageTag=<sha>
+  imagePullPolicy: IfNotPresent
+  namespace: janmitra
+  domainBase: "staging.janmitra.example.com"
+  adminDomain: "admin.staging.janmitra.example.com"
+  apiDomain: "api.staging.janmitra.example.com"
+  # letsencrypt-staging: intentional for the staging environment.
+  # Staging ACME endpoint has no rate limits and is safe for frequent deploys.
+  # The cert is NOT browser-trusted; accept the browser warning or install the
+  # staging CA root. Switch to "letsencrypt-prod" only for user-facing staging
+  # validation with real browsers, and revert promptly to avoid rate limits.
+  clusterIssuer: "letsencrypt-staging"
+  gcpProject: "janmitra-staging"
+  gcpRegion: "asia-south1"
+  cloudSqlInstanceName: "janmitra-staging:asia-south1:janmitra-pg-staging"
+  redisHost: "10.10.20.5"  # Memorystore private IP for staging VPC
+  redisPort: "6379"
+  logLevel: "INFO"
+  cloudSqlProxy:
+    enabled: true
+    image: "gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.8.0"
+
+orchestrator:
+  replicas: 1
+  resources:
+    requests:
+      cpu: "250m"
+      memory: "256Mi"
+    limits:
+      cpu: "1000m"
+      memory: "512Mi"
+
+socialRegistry:
+  replicas: 1
+
+scheme:
+  replicas: 1
+
+grievance:
+  replicas: 1
+
+beneficiaryRegistry:
+  replicas: 1
+
+spar:
+  replicas: 1
+
+notification:
+  replicas: 1
+
+audit:
+  replicas: 1
+
+asrTts:
+  replicas: 1
+
+voiceGateway:
+  replicas: 1
+
+auth:
+  replicas: 1
+
+adminUi:
+  replicas: 1
+
+externalSecrets:
+  enabled: true
+  refreshInterval: "30m"
+
+monitoring:
+  podMonitor:
+    enabled: true
+    namespace: monitoring
+    interval: "30s"
+
+ingress:
+  tls:
+    enabled: true
+    secretName: janmitra-tls-staging

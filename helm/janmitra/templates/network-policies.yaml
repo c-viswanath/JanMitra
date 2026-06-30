@@ -1,0 +1,376 @@
+# JanMitra — NetworkPolicy resources (SECURITY, 2026-06-13)
+#
+# TRAFFIC MATRIX (rows = source, columns = allowed destination):
+#
+#   Source              → Destinations
+#   ──────────────────────────────────────────────────────────────────────────
+#   admin-ui            → auth, orchestrator, grievance, audit (BFF proxy)
+#   orchestrator        → postgres (5432), redis (6379), scheme, grievance,
+#                          beneficiary-registry, spar
+#   auth                → postgres (5432), redis (6379), notification (OTP)
+#   voice-gateway       → asr-tts, orchestrator
+#   asr-tts             → postgres (5432); egress to Bhashini (port 443) via
+#                          allow-all-egress (external IPs cannot be named here;
+#                          use GKE firewall rules to restrict further)
+#   notification        → redis (6379) [subscriber only; no direct DB writes]
+#   audit               → postgres (5432), redis (6379)
+#   social-registry     → postgres (5432)
+#   grievance           → postgres (5432), redis (6379)
+#   scheme              → postgres (5432)
+#   beneficiary-registry→ postgres (5432)
+#   spar                → postgres (5432), redis (6379)
+#   ingress-nginx       → all services (port-specific; nginx controller pods
+#                          need to reach backend Services)
+#   All pods            → kube-dns (UDP/TCP 53, CoreDNS)
+#   All pods            → GCP metadata server (169.254.169.254:80) for
+#                          Workload Identity token refresh
+#
+# INGRESS DEFAULT-DENY:
+#   A default-deny ingress policy is applied to the namespace so that any
+#   service NOT listed here is unreachable from other pods.
+#
+# EGRESS:
+#   No default-deny egress (would break DNS, GCP APIs, etc.).
+#   Egress is restricted only where noted above (Bhashini uses GKE firewall).
+#
+# Postgres / Redis labels:
+#   These policies reference pods by label app.kubernetes.io/name.
+#   If postgres/redis run as in-cluster pods (dev), they must have that label.
+#   In staging/prod, postgres is Cloud SQL (accessed via 127.0.0.1 proxy sidecar)
+#   and Redis is Memorystore (IP-based, not a pod) — the policies targeting
+#   postgres/redis pods are effectively no-ops in those envs and do no harm.
+
+{{- $ns := .Values.global.namespace }}
+
+# ---------------------------------------------------------------------------
+# 0. Default-deny all ingress within the namespace
+# ---------------------------------------------------------------------------
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: {{ $ns }}
+  labels:
+    {{- include "janmitra.labels" (dict "svcName" "netpol-default-deny" "root" .) | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+
+# ---------------------------------------------------------------------------
+# 1. Allow ingress-nginx controller → all backend services
+#    (nginx controller pods sit in ingress-nginx namespace and need to reach
+#    Service endpoints directly)
+# ---------------------------------------------------------------------------
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ingress-nginx
+  namespace: {{ $ns }}
+  labels:
+    {{- include "janmitra.labels" (dict "svcName" "netpol-ingress-nginx" "root" .) | nindent 4 }}
+spec:
+  podSelector: {}  # applies to all pods — nginx only reaches what the Ingress routes to
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+
+# ---------------------------------------------------------------------------
+# 2. admin-ui → auth, orchestrator, grievance, audit
+# ---------------------------------------------------------------------------
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-admin-ui-egress-targets
+  namespace: {{ $ns }}
+  labels:
+    {{- include "janmitra.labels" (dict "svcName" "netpol-admin-ui" "root" .) | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: auth
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: admin-ui
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-admin-ui-to-orchestrator
+  namespace: {{ $ns }}
+  labels:
+    {{- include "janmitra.labels" (dict "svcName" "netpol-admin-ui-orch" "root" .) | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: orchestrator
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: admin-ui
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-admin-ui-to-grievance
+  namespace: {{ $ns }}
+  labels:
+    {{- include "janmitra.labels" (dict "svcName" "netpol-admin-ui-griev" "root" .) | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: grievance
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: admin-ui
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-admin-ui-to-audit
+  namespace: {{ $ns }}
+  labels:
+    {{- include "janmitra.labels" (dict "svcName" "netpol-admin-ui-audit" "root" .) | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: audit
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: admin-ui
+
+# ---------------------------------------------------------------------------
+# 3. orchestrator → scheme, grievance, beneficiary-registry, spar
+#    (postgres + redis are external in staging/prod; these rules cover dev)
+# ---------------------------------------------------------------------------
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-orchestrator-to-scheme
+  namespace: {{ $ns }}
+  labels:
+    {{- include "janmitra.labels" (dict "svcName" "netpol-orch-scheme" "root" .) | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: scheme
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: orchestrator
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-orchestrator-to-grievance
+  namespace: {{ $ns }}
+  labels:
+    {{- include "janmitra.labels" (dict "svcName" "netpol-orch-griev" "root" .) | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: grievance
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: orchestrator
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-orchestrator-to-beneficiary-registry
+  namespace: {{ $ns }}
+  labels:
+    {{- include "janmitra.labels" (dict "svcName" "netpol-orch-br" "root" .) | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: beneficiary-registry
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: orchestrator
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-orchestrator-to-spar
+  namespace: {{ $ns }}
+  labels:
+    {{- include "janmitra.labels" (dict "svcName" "netpol-orch-spar" "root" .) | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: spar
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: orchestrator
+
+# ---------------------------------------------------------------------------
+# 4. auth → notification (OTP send)
+# ---------------------------------------------------------------------------
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-auth-to-notification
+  namespace: {{ $ns }}
+  labels:
+    {{- include "janmitra.labels" (dict "svcName" "netpol-auth-notif" "root" .) | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: notification
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: auth
+
+# ---------------------------------------------------------------------------
+# 5. voice-gateway → asr-tts, orchestrator
+# ---------------------------------------------------------------------------
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-voice-gateway-to-asr-tts
+  namespace: {{ $ns }}
+  labels:
+    {{- include "janmitra.labels" (dict "svcName" "netpol-vgw-asr" "root" .) | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: asr-tts
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: voice-gateway
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-voice-gateway-to-orchestrator
+  namespace: {{ $ns }}
+  labels:
+    {{- include "janmitra.labels" (dict "svcName" "netpol-vgw-orch" "root" .) | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: orchestrator
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: voice-gateway
+
+# ---------------------------------------------------------------------------
+# 6. grievance → audit (SLA breach events via Redis, but also direct HTTP)
+# ---------------------------------------------------------------------------
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-grievance-to-audit
+  namespace: {{ $ns }}
+  labels:
+    {{- include "janmitra.labels" (dict "svcName" "netpol-griev-audit" "root" .) | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: audit
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: grievance
+
+# ---------------------------------------------------------------------------
+# 7. Allow all pods → kube-dns (CoreDNS) for DNS resolution
+# ---------------------------------------------------------------------------
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns-egress
+  namespace: {{ $ns }}
+  labels:
+    {{- include "janmitra.labels" (dict "svcName" "netpol-dns" "root" .) | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+
+# ---------------------------------------------------------------------------
+# 8. Allow all pods → GCP metadata server (Workload Identity token refresh)
+# ---------------------------------------------------------------------------
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-gcp-metadata-egress
+  namespace: {{ $ns }}
+  labels:
+    {{- include "janmitra.labels" (dict "svcName" "netpol-gcp-metadata" "root" .) | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 169.254.169.254/32
+      ports:
+        - port: 80
+          protocol: TCP

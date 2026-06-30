@@ -1,0 +1,145 @@
+{{- if .Values.ingress.enabled }}
+# JanMitra — Ingress topology (SECURITY DECISION, 2026-06-13)
+#
+# TOPOLOGY:
+#   PUBLIC Ingress (this file, "janmitra-public"):
+#     admin.janmitra.*  → admin-ui only (port 3000)
+#     api.janmitra.*    → auth /auth (login/logout)
+#                      → voice-gateway /voice/exotel/* (Exotel webhook, no auth)
+#                      → voice-gateway /voice/web-demo (demo, no sensitive data)
+#
+#   INTERNAL services (NO public Ingress):
+#     orchestrator, social-registry, scheme, grievance, beneficiary-registry,
+#     spar, notification, audit, asr-tts are ClusterIP-only. The admin-ui BFF
+#     (Next.js API routes) proxies to them cluster-internally. They are NEVER
+#     reachable from outside the GKE cluster.
+#
+#   Rationale:
+#     - Social registry, spar, and beneficiary-registry hold PII and financial
+#       addresses — no reason for direct public access.
+#     - Orchestrator drives the agentic loop; prompt injection surface grows
+#       dramatically with direct public access.
+#     - The admin-ui BFF enforces JWT auth (via auth-service) before any
+#       internal service call.
+#     - voice-gateway /voice/exotel/* is the Exotel callback webhook — it
+#       is signed (HMAC) and IP-restricted at the ingress level via the
+#       whitelist annotation below.
+#
+#   Exotel webhook IP ranges (update if Exotel changes their egress IPs):
+#     182.18.173.0/24, 182.18.174.0/24 — Exotel India (as of 2026-06)
+#     Keep this list in sync with Exotel's published CIDR list.
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: janmitra-public
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "janmitra.labels" (dict "svcName" "ingress-public" "root" .) | nindent 4 }}
+  annotations:
+    kubernetes.io/ingress.class: {{ .Values.ingress.className | quote }}
+    {{- range $k, $v := .Values.ingress.annotations }}
+    {{ $k }}: {{ $v | quote }}
+    {{- end }}
+    {{- if .Values.ingress.tls.enabled }}
+    cert-manager.io/cluster-issuer: {{ .Values.global.clusterIssuer | quote }}
+    {{- end }}
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  {{- if .Values.ingress.tls.enabled }}
+  tls:
+    - hosts:
+        - {{ .Values.global.adminDomain }}
+        - {{ .Values.global.apiDomain }}
+      secretName: {{ .Values.ingress.tls.secretName }}
+  {{- end }}
+  rules:
+    # ---- Admin UI (BFF proxies internally to backend services) ---------------
+    - host: {{ .Values.global.adminDomain }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: admin-ui
+                port:
+                  number: {{ .Values.adminUi.port }}
+
+    # ---- Public API surface (strictly limited) -------------------------------
+    - host: {{ .Values.global.apiDomain }}
+      http:
+        paths:
+          # Auth service — /auth/login, /auth/logout, /auth/refresh only.
+          # Protected internal auth endpoints (/auth/admin/*) are reached only
+          # from within the cluster by the admin-ui BFF.
+          - path: /auth
+            pathType: Prefix
+            backend:
+              service:
+                name: auth
+                port:
+                  number: {{ .Values.auth.port }}
+
+          # Exotel callback webhook — POST /voice/exotel/incoming and
+          # POST /voice/exotel/recording-completed.
+          # HMAC-signed by Exotel; also IP-restricted in the separate
+          # janmitra-webhook ingress below (Exotel CIDR whitelist).
+          - path: /voice/exotel
+            pathType: Prefix
+            backend:
+              service:
+                name: voice-gateway
+                port:
+                  number: {{ .Values.voiceGateway.port }}
+
+          # Web demo page — static HTML, no PII.
+          - path: /voice/web-demo
+            pathType: Exact
+            backend:
+              service:
+                name: voice-gateway
+                port:
+                  number: {{ .Values.voiceGateway.port }}
+
+# Separate Ingress for Exotel webhook with IP whitelist.
+# Keeps the whitelist annotation isolated so it doesn't affect admin-ui or auth.
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: janmitra-webhook
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "janmitra.labels" (dict "svcName" "ingress-webhook" "root" .) | nindent 4 }}
+  annotations:
+    kubernetes.io/ingress.class: {{ .Values.ingress.className | quote }}
+    {{- if .Values.ingress.tls.enabled }}
+    cert-manager.io/cluster-issuer: {{ .Values.global.clusterIssuer | quote }}
+    {{- end }}
+    # Allow only Exotel egress CIDRs. Update if Exotel publishes new ranges.
+    # GKE pod CIDR also allowed so internal tests can hit the webhook path.
+    nginx.ingress.kubernetes.io/whitelist-source-range: {{ .Values.ingress.exotelCidrs | default "182.18.173.0/24,182.18.174.0/24,10.0.0.0/8" | quote }}
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/proxy-body-size: "10m"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "60"
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  {{- if .Values.ingress.tls.enabled }}
+  tls:
+    - hosts:
+        - {{ .Values.global.apiDomain }}
+      secretName: {{ .Values.ingress.tls.secretName }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.global.apiDomain }}
+      http:
+        paths:
+          - path: /voice/exotel
+            pathType: Prefix
+            backend:
+              service:
+                name: voice-gateway
+                port:
+                  number: {{ .Values.voiceGateway.port }}
+{{- end }}

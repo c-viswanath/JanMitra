@@ -1,0 +1,107 @@
+{{- $svc := .Values.orchestrator }}
+{{- if $svc.enabled }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "janmitra.serviceAccountName" . }}
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "janmitra.labels" (dict "svcName" $svc.name "root" .) | nindent 4 }}
+  {{- if .Values.global.cloudSqlProxy.enabled }}
+  annotations:
+    # Workload Identity — binds this K8s SA to the GCP SA for Cloud SQL access.
+    # The GCP SA must have roles/cloudsql.client.
+    iam.gke.io/gcp-service-account: "janmitra-sql-proxy@{{ .Values.global.gcpProject }}.iam.gserviceaccount.com"
+  {{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $svc.name }}
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "janmitra.labels" (dict "svcName" $svc.name "root" .) | nindent 4 }}
+spec:
+  replicas: {{ $svc.replicas }}
+  selector:
+    matchLabels:
+      {{- include "janmitra.selectorLabels" (dict "svcName" $svc.name "root" .) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "janmitra.labels" (dict "svcName" $svc.name "root" .) | nindent 8 }}
+      annotations:
+        # Force pod restart when the secret or configmap changes.
+        checksum/secret: {{ include (print $.Template.BasePath "/external-secrets.yaml") . | sha256sum }}
+        checksum/config: {{ include (print $.Template.BasePath "/postgres-config.yaml") . | sha256sum }}
+    spec:
+      serviceAccountName: {{ include "janmitra.serviceAccountName" . }}
+      securityContext:
+        {{- include "janmitra.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: {{ $svc.name }}
+          image: {{ include "janmitra.image" (dict "svc" $svc "root" .) }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ $svc.port }}
+              protocol: TCP
+          securityContext:
+            {{- include "janmitra.containerSecurityContext" . | nindent 12 }}
+          {{- include "janmitra.envFrom" . | nindent 10 }}
+          env:
+            {{- range $k, $v := $svc.env }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
+            - name: SERVICE_PORT
+              value: {{ $svc.port | quote }}
+          {{- include "janmitra.readinessProbe" (dict "probes" $svc.probes "port" $svc.port) | nindent 10 }}
+          {{- include "janmitra.livenessProbe" (dict "probes" $svc.probes "port" $svc.port) | nindent 10 }}
+          resources:
+            {{- toYaml $svc.resources | nindent 12 }}
+          volumeMounts:
+            {{- include "janmitra.tmpVolumeMount" . | nindent 12 }}
+        {{- include "janmitra.cloudSqlProxySidecar" . | nindent 8 }}
+      volumes:
+        {{- include "janmitra.tmpVolume" . | nindent 8 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $svc.name }}
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "janmitra.labels" (dict "svcName" $svc.name "root" .) | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "janmitra.selectorLabels" (dict "svcName" $svc.name "root" .) | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ $svc.port }}
+      targetPort: http
+      protocol: TCP
+{{- if .Values.monitoring.podMonitor.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ $svc.name }}
+  namespace: {{ .Values.monitoring.podMonitor.namespace }}
+  labels:
+    {{- include "janmitra.labels" (dict "svcName" $svc.name "root" .) | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "janmitra.selectorLabels" (dict "svcName" $svc.name "root" .) | nindent 6 }}
+  namespaceSelector:
+    matchNames:
+      - {{ .Values.global.namespace }}
+  podMetricsEndpoints:
+    - port: http
+      path: /metrics
+      interval: {{ .Values.monitoring.podMonitor.interval }}
+{{- end }}
+{{- end }}

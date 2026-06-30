@@ -1,0 +1,56 @@
+apiVersion: v2
+name: janmitra
+description: |
+  JanMitra — OpenG2P-aligned agentic voice-first grievance and government-services
+  platform for the Odisha pilot (Mayurbhanj, Koraput, Khordha).
+  Umbrella chart for all 12 services: 10 backend + auth + admin-ui.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+
+maintainers:
+  - name: JanMitra Platform Team
+    email: platform@janmitra.gov.in.odisha
+
+keywords:
+  - janmitra
+  - openg2p
+  - grievance
+  - odisha
+  - voice
+
+# External dependencies that must be pre-installed in the cluster
+# before deploying this chart.
+#
+# 1. external-secrets-operator (ESO)
+#    Pulls secrets from GCP Secret Manager into K8s Secrets.
+#    Install: helm repo add external-secrets https://charts.external-secrets.io
+#             helm install external-secrets external-secrets/external-secrets \
+#               -n external-secrets --create-namespace
+#    Required version: >= 0.9.0
+#
+# 2. cert-manager
+#    Issues and renews TLS certificates via Let's Encrypt (ACME HTTP-01).
+#    Install: helm repo add jetstack https://charts.jetstack.io
+#             helm install cert-manager jetstack/cert-manager \
+#               -n cert-manager --create-namespace \
+#               --set installCRDs=true
+#    Required version: >= 1.13.0
+#
+# 3. ingress-nginx
+#    NGINX Ingress Controller (LoadBalancer service gets a GCP External IP).
+#    Install: helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx
+#             helm install ingress-nginx ingress-nginx/ingress-nginx \
+#               -n ingress-nginx --create-namespace
+#    Required version: >= 4.9.0
+#
+# 4. Cloud SQL Auth Proxy (per-pod sidecar)
+#    Not installed cluster-wide; the sidecar container is injected into every
+#    Deployment via the cloudSqlProxy.enabled flag. Image:
+#    gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.x
+#    See templates/postgres-config.yaml for full documentation.
+
+# NOTE: We intentionally do NOT use Helm chart dependencies (the 'dependencies'
+# stanza) for ESO / cert-manager / ingress-nginx because those are cluster
+# singletons managed separately (they serve multiple namespaces). The umbrella
+# chart only owns JanMitra application resources.

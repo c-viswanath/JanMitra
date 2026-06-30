@@ -1,0 +1,1 @@
+{{- include "janmitra.serviceDeployment" (dict "svc" .Values.voiceGateway "root" .) }}

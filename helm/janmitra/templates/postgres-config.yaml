@@ -1,0 +1,57 @@
+# Postgres connectivity ConfigMap.
+#
+# Cloud SQL Auth Proxy pattern (staging + prod):
+# ─────────────────────────────────────────────
+# Each pod that needs the database runs a Cloud SQL Auth Proxy sidecar:
+#
+#   ┌──────────────────────────────────────────┐
+#   │  Pod                                      │
+#   │  ┌──────────────┐   ┌──────────────────┐ │
+#   │  │  app container│──►│ cloud-sql-proxy  │─┼─► Cloud SQL (private IP)
+#   │  │  (127.0.0.1:5432)│ │ (sidecar)        │ │
+#   │  └──────────────┘   └──────────────────┘ │
+#   └──────────────────────────────────────────┘
+#
+# The sidecar container (defined in _helpers.tpl as "janmitra.cloudSqlProxySidecar")
+# is only injected when global.cloudSqlProxy.enabled=true (staging + prod).
+#
+# In dev, the app connects directly to the in-cluster 'postgres' Service.
+#
+# DATABASE_URL:
+#   The actual connection string (with password) is stored in GCP Secret Manager
+#   and pulled by ExternalSecrets into 'janmitra-secrets' K8s Secret.
+#   This ConfigMap only carries NON-SECRET connection parameters.
+#
+# Note on asyncpg + Cloud SQL:
+#   asyncpg speaks the Postgres wire protocol. The proxy presents a standard
+#   TCP socket on 127.0.0.1:5432 inside the pod — asyncpg connects to it as
+#   if it were a local Postgres server. SSL is enforced by the proxy; asyncpg
+#   should NOT add sslmode=require in the URL (the proxy handles TLS upstream).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: janmitra-postgres-config
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "janmitra.labels" (dict "svcName" "postgres-config" "root" .) | nindent 4 }}
+data:
+  {{- if .Values.global.cloudSqlProxy.enabled }}
+  # When the Cloud SQL Auth Proxy sidecar is active, services connect to localhost.
+  # DATABASE_URL (with credentials) comes from the 'janmitra-secrets' Secret.
+  POSTGRES_HOST: "127.0.0.1"
+  POSTGRES_PORT: "5432"
+  {{- else }}
+  # Dev: connect to the in-cluster 'postgres' Service (docker-compose / kind).
+  POSTGRES_HOST: "postgres"
+  POSTGRES_PORT: "5432"
+  {{- end }}
+  POSTGRES_DB: "janmitra"
+  # POSTGRES_USER + POSTGRES_PASSWORD come from janmitra-secrets (not here).
+
+  # Redis connection (non-secret parts)
+  REDIS_HOST: {{ .Values.global.redisHost | quote }}
+  REDIS_PORT: {{ .Values.global.redisPort | quote }}
+
+  # Observability
+  LOG_LEVEL: {{ .Values.global.logLevel | quote }}
+  GCP_PROJECT: {{ .Values.global.gcpProject | quote }}

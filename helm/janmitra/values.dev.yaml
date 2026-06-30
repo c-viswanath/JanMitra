@@ -1,0 +1,159 @@
+# Dev overrides — runs against docker-compose-style local cluster (kind / minikube)
+# Usage: helm upgrade janmitra helm/janmitra -f values.yaml -f values.dev.yaml
+
+global:
+  imageRegistry: "localhost:5001/janmitra"  # local registry (kind port-forward or docker buildx)
+  imageTag: "dev"
+  imagePullPolicy: Always
+  namespace: janmitra-dev
+  domainBase: "janmitra.local"
+  adminDomain: "admin.janmitra.local"
+  apiDomain: "api.janmitra.local"
+  clusterIssuer: "selfsigned-issuer"  # cert-manager self-signed for local dev
+  gcpProject: "janmitra-dev"
+  gcpRegion: "asia-south1"
+  cloudSqlInstanceName: ""  # not used in dev; postgres is in-cluster
+  # In dev, postgres runs as a cluster pod (or docker-compose)
+  redisHost: "redis"
+  redisPort: "6379"
+  logLevel: "DEBUG"
+  cloudSqlProxy:
+    enabled: false  # dev uses in-cluster postgres service
+
+# Dev: single replica, minimal resources
+orchestrator:
+  replicas: 1
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "128Mi"
+    limits:
+      cpu: "500m"
+      memory: "256Mi"
+
+socialRegistry:
+  replicas: 1
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "64Mi"
+    limits:
+      cpu: "250m"
+      memory: "128Mi"
+
+scheme:
+  replicas: 1
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "64Mi"
+    limits:
+      cpu: "250m"
+      memory: "128Mi"
+
+grievance:
+  replicas: 1
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "64Mi"
+    limits:
+      cpu: "250m"
+      memory: "128Mi"
+
+beneficiaryRegistry:
+  replicas: 1
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "64Mi"
+    limits:
+      cpu: "250m"
+      memory: "128Mi"
+
+spar:
+  replicas: 1
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "64Mi"
+    limits:
+      cpu: "250m"
+      memory: "128Mi"
+
+notification:
+  replicas: 1
+  resources:
+    requests:
+      cpu: "25m"
+      memory: "64Mi"
+    limits:
+      cpu: "100m"
+      memory: "128Mi"
+
+audit:
+  replicas: 1
+  resources:
+    requests:
+      cpu: "25m"
+      memory: "64Mi"
+    limits:
+      cpu: "100m"
+      memory: "128Mi"
+
+asrTts:
+  replicas: 1
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "128Mi"
+    limits:
+      cpu: "500m"
+      memory: "256Mi"
+
+voiceGateway:
+  replicas: 1
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "64Mi"
+    limits:
+      cpu: "250m"
+      memory: "128Mi"
+
+auth:
+  replicas: 1
+  resources:
+    requests:
+      cpu: "25m"
+      memory: "64Mi"
+    limits:
+      cpu: "100m"
+      memory: "128Mi"
+
+adminUi:
+  replicas: 1
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "128Mi"
+    limits:
+      cpu: "250m"
+      memory: "256Mi"
+  env:
+    NODE_ENV: "development"
+
+externalSecrets:
+  # Dev uses plain K8s Secrets (created manually from .env.example) — ESO disabled
+  enabled: false
+
+monitoring:
+  podMonitor:
+    enabled: false
+
+ingress:
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "false"
+  tls:
+    enabled: false
+    secretName: ""

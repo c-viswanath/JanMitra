@@ -1,0 +1,227 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ----------------------------------------------------------------
+   CSS reset (minimal — Tailwind's preflight handles most of it)
+   ---------------------------------------------------------------- */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  tab-size: 4;
+}
+
+/* ----------------------------------------------------------------
+   Design tokens — JanMitra Phase 5
+   §3.1 color tokens + typography
+   ---------------------------------------------------------------- */
+:root {
+  /* Backgrounds — three elevation levels, never more */
+  --bg-base: #0a0a0b;
+  --bg-surface: #131316;
+  --bg-elevated: #1a1a1e;
+
+  /* Borders — two weights only */
+  --border: #2a2a2e;
+  --border-soft: #1f1f23;
+
+  /* Text — three levels of emphasis */
+  --text-primary: #e8e8ea;
+  --text-secondary: #9a9aa3;
+  --text-muted: #6a6a73;
+
+  /* The single accent — saffron-burnt — used SPARINGLY */
+  --accent: #c8742c;
+  --accent-hover: #b8621e;
+  --accent-fg: #0a0a0b;
+  --accent-soft: #c8742c20;
+
+  /* Semantic status */
+  --status-ok: #4ade80;
+  --status-warn: #facc15;
+  --status-error: #f87171;
+  --status-info: #60a5fa;
+
+  /* Mono surfaces */
+  --mono-bg: #1f1f23;
+  --mono-fg: #d4d4d8;
+
+  /* Focus ring */
+  --focus-ring: #c8742c99;
+
+  /* Radius */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+
+  /* Motion */
+  --duration-hover: 80ms;
+  --duration-drawer: 200ms;
+  --duration-modal: 150ms;
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+/* Dark mode — same tokens (MVP is dark-only; light mode v1.1) */
+.dark {
+  --bg-base: #0a0a0b;
+  --bg-surface: #131316;
+  --bg-elevated: #1a1a1e;
+  --border: #2a2a2e;
+  --border-soft: #1f1f23;
+  --text-primary: #e8e8ea;
+  --text-secondary: #9a9aa3;
+  --text-muted: #6a6a73;
+  --accent: #c8742c;
+  --accent-hover: #b8621e;
+  --accent-fg: #0a0a0b;
+  --accent-soft: #c8742c20;
+  --status-ok: #4ade80;
+  --status-warn: #facc15;
+  --status-error: #f87171;
+  --status-info: #60a5fa;
+  --mono-bg: #1f1f23;
+  --mono-fg: #d4d4d8;
+}
+
+/* ----------------------------------------------------------------
+   Base styles
+   ---------------------------------------------------------------- */
+body {
+  background-color: var(--bg-base);
+  color: var(--text-primary);
+  font-family: var(--font-inter), system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* ----------------------------------------------------------------
+   Focus rings — visible on every interactive element
+   ---------------------------------------------------------------- */
+:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* ----------------------------------------------------------------
+   Skip-to-content — WCAG AA required
+   ---------------------------------------------------------------- */
+.skip-to-content {
+  position: absolute;
+  top: -999px;
+  left: -999px;
+  padding: 8px 16px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-weight: 600;
+  border-radius: var(--radius-md);
+  z-index: 9999;
+}
+
+.skip-to-content:focus {
+  top: 8px;
+  left: 8px;
+}
+
+/* ----------------------------------------------------------------
+   Typography utilities
+   ---------------------------------------------------------------- */
+.text-h1 {
+  font-size: 24px;
+  line-height: 1.2;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.text-h2 {
+  font-size: 18px;
+  line-height: 1.3;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.text-h3 {
+  font-size: 14px;
+  line-height: 1.4;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.text-body {
+  font-size: 14px;
+  line-height: 1.5;
+  font-weight: 400;
+}
+
+.text-small {
+  font-size: 12px;
+  line-height: 1.5;
+  font-weight: 400;
+}
+
+.text-mono {
+  font-family: var(--font-jetbrains-mono), "SF Mono", monospace;
+  font-size: 13px;
+  line-height: 1.4;
+  font-weight: 400;
+}
+
+/* nano — 11px/400 — for status badges, mono IDs, kbd hints, tooltips (§3.2 extension) */
+.text-nano {
+  font-size: 11px;
+  line-height: 1.4;
+  font-weight: 400;
+}
+
+/* ----------------------------------------------------------------
+   Scrollbar styling (webkit)
+   ---------------------------------------------------------------- */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--border-soft);
+}
+
+/* ----------------------------------------------------------------
+   Keyframes for waveform bars (voice recorder)
+   ---------------------------------------------------------------- */
+@keyframes waveform-bar {
+  0%,
+  100% {
+    height: 4px;
+  }
+  50% {
+    height: 18px;
+  }
+}
+
+/* ----------------------------------------------------------------
+   Utility: mono ID surfaces
+   ---------------------------------------------------------------- */
+.mono-surface {
+  background: var(--mono-bg);
+  color: var(--mono-fg);
+  font-family: var(--font-jetbrains-mono), monospace;
+  font-size: 13px;
+  border-radius: var(--radius-sm);
+  padding: 2px 6px;
+}

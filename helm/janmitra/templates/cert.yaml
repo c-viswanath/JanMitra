@@ -1,0 +1,48 @@
+{{- if and .Values.ingress.enabled .Values.ingress.tls.enabled }}
+# cert-manager Certificate for JanMitra ingress.
+#
+# This Certificate resource tells cert-manager to:
+#   1. Create a CertificateRequest against the ClusterIssuer (Let's Encrypt).
+#   2. Solve the ACME HTTP-01 challenge via the ingress-nginx controller.
+#   3. Store the issued certificate + key in Secret {{ .Values.ingress.tls.secretName }}.
+#   4. Auto-renew 30 days before expiry.
+#
+# Prerequisites:
+#   - cert-manager >= 1.13 installed in the cluster (namespace cert-manager).
+#   - A ClusterIssuer named {{ .Values.global.clusterIssuer }} must exist.
+#     See helm/README.md for ClusterIssuer YAML (letsencrypt-staging and letsencrypt-prod).
+#   - DNS A records for adminDomain + apiDomain must already point to the
+#     ingress-nginx LoadBalancer IP before applying this chart.
+#     (cert-manager HTTP-01 challenge requires the domain to be live.)
+#
+# Troubleshooting TLS issuance:
+#   kubectl describe certificate janmitra-tls -n {{ .Values.global.namespace }}
+#   kubectl describe certificaterequest -n {{ .Values.global.namespace }}
+#   kubectl describe order -n {{ .Values.global.namespace }}
+#   kubectl describe challenge -n {{ .Values.global.namespace }}
+#
+# Fallback (if Let's Encrypt rate limits or DNS isn't ready):
+#   1. Use letsencrypt-staging ClusterIssuer first (not browser-trusted, no rate limit).
+#   2. Or create a self-signed cert manually and skip this resource.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: janmitra-tls
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "janmitra.labels" (dict "svcName" "cert" "root" .) | nindent 4 }}
+spec:
+  secretName: {{ .Values.ingress.tls.secretName }}
+  issuerRef:
+    name: {{ .Values.global.clusterIssuer }}
+    kind: ClusterIssuer
+  dnsNames:
+    - {{ .Values.global.adminDomain }}
+    - {{ .Values.global.apiDomain }}
+  # Renew 30 days before expiry (Let's Encrypt certs expire after 90 days)
+  renewBefore: "720h"
+  # PKCS#1 RSA-2048 key (default — compatible with all clients)
+  privateKey:
+    algorithm: RSA
+    size: 2048
+{{- end }}

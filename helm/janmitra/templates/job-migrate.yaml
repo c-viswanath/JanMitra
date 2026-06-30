@@ -1,0 +1,72 @@
+{{- if .Values.migrateJob.enabled }}
+# Pre-upgrade Helm hook: runs Alembic migration against Cloud SQL before any
+# service Deployments are updated.
+#
+# Hook lifecycle:
+#   helm upgrade janmitra ...
+#     → hook-weight "-5" job runs first
+#     → waits for job completion
+#     → then proceeds with Deployment rollouts
+#
+# The job uses the same image as the orchestrator service (it contains the
+# shared Alembic env: db/migrations/ and the shared/ package).
+#
+# Connection:
+#   In staging/prod the Cloud SQL Auth Proxy sidecar is injected (same pattern
+#   as service pods). DATABASE_URL comes from the 'janmitra-secrets' Secret.
+#
+# Idempotency:
+#   Alembic's upgrade head is idempotent — running it when the schema is already
+#   at the latest revision is a no-op. Safe to run on every helm upgrade.
+#
+# Failure behavior:
+#   If the migration fails, the Helm upgrade fails immediately and no Deployments
+#   are updated. The previous version continues to run. Fix the migration, bump
+#   the chart version, and re-run helm upgrade.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: janmitra-migrate-{{ .Release.Revision }}
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "janmitra.labels" (dict "svcName" "migrate" "root" .) | nindent 4 }}
+  annotations:
+    # Run before Deployments are updated (hook-weight -5 < default 0)
+    "helm.sh/hook": pre-upgrade,pre-install
+    "helm.sh/hook-weight": {{ .Values.migrateJob.hookWeight | quote }}
+    # Delete the old Job (if any) before creating this one
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  # Allow one retry in case of transient Cloud SQL connectivity failure at startup
+  backoffLimit: 1
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels:
+        {{- include "janmitra.labels" (dict "svcName" "migrate" "root" .) | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "janmitra.serviceAccountName" . }}
+      restartPolicy: Never
+      securityContext:
+        {{- include "janmitra.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: alembic-migrate
+          image: {{ include "janmitra.image" (dict "svc" .Values.migrateJob "root" .) }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          command:
+            - "python"
+            - "-m"
+            - "alembic"
+            - "upgrade"
+            - "head"
+          securityContext:
+            {{- include "janmitra.containerSecurityContext" . | nindent 12 }}
+          {{- include "janmitra.envFrom" . | nindent 10 }}
+          resources:
+            {{- toYaml .Values.migrateJob.resources | nindent 12 }}
+          volumeMounts:
+            {{- include "janmitra.tmpVolumeMount" . | nindent 12 }}
+        {{- include "janmitra.cloudSqlProxySidecar" . | nindent 8 }}
+      volumes:
+        {{- include "janmitra.tmpVolume" . | nindent 8 }}
+{{- end }}

@@ -1,0 +1,95 @@
+{{/*
+Admin UI is a Next.js 15 app — no database connection needed, no Cloud SQL proxy.
+Health probe is /api/health (not /healthz — Next.js app router convention).
+*/}}
+{{- $svc := .Values.adminUi }}
+{{- if $svc.enabled }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $svc.name }}
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "janmitra.labels" (dict "svcName" $svc.name "root" .) | nindent 4 }}
+spec:
+  replicas: {{ $svc.replicas }}
+  selector:
+    matchLabels:
+      {{- include "janmitra.selectorLabels" (dict "svcName" $svc.name "root" .) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "janmitra.labels" (dict "svcName" $svc.name "root" .) | nindent 8 }}
+      annotations:
+        checksum/secret: {{ include (print $.Template.BasePath "/external-secrets.yaml") . | sha256sum }}
+    spec:
+      serviceAccountName: {{ include "janmitra.serviceAccountName" . }}
+      securityContext:
+        {{- include "janmitra.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: {{ $svc.name }}
+          image: {{ include "janmitra.image" (dict "svc" $svc "root" .) }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ $svc.port }}
+              protocol: TCP
+          securityContext:
+            {{- include "janmitra.containerSecurityContext" . | nindent 12 }}
+          envFrom:
+            - secretRef:
+                name: janmitra-secrets
+          env:
+            {{- range $k, $v := $svc.env }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
+            # NEXTAUTH_URL must match the public-facing URL exactly.
+            - name: NEXTAUTH_URL
+              value: "https://{{ .Values.global.adminDomain }}"
+            - name: NEXT_PUBLIC_API_BASE
+              value: "https://{{ .Values.global.apiDomain }}"
+          readinessProbe:
+            httpGet:
+              path: {{ $svc.probes.readiness.path }}
+              port: {{ $svc.port }}
+            initialDelaySeconds: {{ $svc.probes.readiness.initialDelaySeconds }}
+            periodSeconds: {{ $svc.probes.readiness.periodSeconds }}
+            failureThreshold: {{ $svc.probes.readiness.failureThreshold }}
+          livenessProbe:
+            httpGet:
+              path: {{ $svc.probes.liveness.path }}
+              port: {{ $svc.port }}
+            initialDelaySeconds: {{ $svc.probes.liveness.initialDelaySeconds }}
+            periodSeconds: {{ $svc.probes.liveness.periodSeconds }}
+            failureThreshold: {{ $svc.probes.liveness.failureThreshold }}
+          resources:
+            {{- toYaml $svc.resources | nindent 12 }}
+          volumeMounts:
+            {{- include "janmitra.tmpVolumeMount" . | nindent 12 }}
+            # Next.js build cache — writable emptyDir (readOnlyRootFilesystem=true)
+            - name: nextjs-cache
+              mountPath: /app/.next/cache
+      volumes:
+        {{- include "janmitra.tmpVolume" . | nindent 8 }}
+        - name: nextjs-cache
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $svc.name }}
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "janmitra.labels" (dict "svcName" $svc.name "root" .) | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "janmitra.selectorLabels" (dict "svcName" $svc.name "root" .) | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ $svc.port }}
+      targetPort: http
+      protocol: TCP
+{{- end }}

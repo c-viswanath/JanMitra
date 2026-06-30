@@ -1,0 +1,97 @@
+name: Deploy to Staging
+
+on:
+  workflow_run:
+    workflows: ["Build and Push Images"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+  id-token: write  # workload identity federation
+
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false  # serialise deploys; never interrupt one mid-flight
+
+env:
+  REGION: asia-south1
+  PROJECT_ID: janmitra-staging
+  CLUSTER_NAME: janmitra-blr-staging
+  NAMESPACE: janmitra
+  HELM_RELEASE: janmitra
+  HELM_CHART: ./helm/janmitra
+  REGISTRY: asia-south1-docker.pkg.dev/janmitra-prod/janmitra-images
+
+jobs:
+  deploy-staging:
+    name: Helm upgrade — staging
+    runs-on: ubuntu-latest
+    # Only run when the build workflow succeeded
+    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@71fee32a0bb7e97b4d33d548e7d957010649d8fa  # v2.1.3
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_DEPLOY_SERVICE_ACCOUNT }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@6189d56e4096ee891640a2df1a73b35cfc3e0e4b  # v2.1.2
+
+      - name: Get GKE credentials
+        uses: google-github-actions/get-gke-credentials@7dab23a3a189c8b27fd7fe61074063baeb5f96a0  # v2.2.1
+        with:
+          cluster_name: ${{ env.CLUSTER_NAME }}
+          location: ${{ env.REGION }}
+          project_id: ${{ env.PROJECT_ID }}
+
+      - name: Set up Helm
+        uses: azure/setup-helm@b9e51907a09c216f16ebe8536097933489208112  # v4.3.0
+        with:
+          version: "3.16.3"
+
+      - name: Helm upgrade — staging
+        env:
+          IMAGE_TAG: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          helm upgrade --install ${{ env.HELM_RELEASE }} ${{ env.HELM_CHART }} \
+            --namespace ${{ env.NAMESPACE }} \
+            --create-namespace \
+            --values ${{ env.HELM_CHART }}/values.staging.yaml \
+            --set global.imageRegistry=${{ env.REGISTRY }} \
+            --set global.imageTag=${IMAGE_TAG} \
+            --timeout 10m \
+            --wait \
+            --atomic
+
+      - name: Smoke test — healthz
+        run: |
+          echo "Waiting 20s for pods to stabilise..."
+          sleep 20
+          curl --fail --silent --max-time 10 \
+            "https://admin-staging.janmitra/api/healthz" | \
+            python3 -c "import sys,json; d=json.load(sys.stdin); sys.exit(0 if d.get('ok') else 1)"
+
+      - name: Smoke test — orchestrator healthz
+        run: |
+          curl --fail --silent --max-time 10 \
+            "https://api-staging.janmitra/healthz" | \
+            python3 -c "import sys,json; d=json.load(sys.stdin); sys.exit(0 if d.get('status')=='ok' else 1)"
+
+      - name: Notify on failure
+        if: failure()
+        env:
+          SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK }}
+        run: |
+          if [ -n "$SLACK_WEBHOOK" ]; then
+            curl -s -X POST "$SLACK_WEBHOOK" \
+              -H "Content-Type: application/json" \
+              -d "{\"text\":\"Staging deploy FAILED for \`${{ github.event.workflow_run.head_sha }}\`. Check: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}\"}"
+          fi

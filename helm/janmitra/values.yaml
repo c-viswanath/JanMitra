@@ -1,0 +1,509 @@
+# JanMitra Helm umbrella chart — default values
+# Override with values.dev.yaml / values.staging.yaml / values.prod.yaml
+#
+# All image tags default to the string "latest" here.
+# In practice they are always overridden to a git-SHA tag by the CI pipeline:
+#   helm upgrade janmitra helm/janmitra \
+#     --set global.imageTag=$(git rev-parse --short HEAD) \
+#     -f helm/janmitra/values.staging.yaml
+#
+# Security posture applied uniformly to every Deployment unless overridden:
+#   - runAsNonRoot: true
+#   - readOnlyRootFilesystem: true  (emptyDir /tmp mounted for each service)
+#   - resource requests + limits always set (no unbounded containers)
+#   - imagePullPolicy: IfNotPresent (saves pulls on identical SHAs in same node)
+
+# ---------------------------------------------------------------------------
+# Global settings shared across all services
+# ---------------------------------------------------------------------------
+global:
+  # Docker image registry (GCP Artifact Registry)
+  imageRegistry: "asia-south1-docker.pkg.dev/janmitra-prod/janmitra-images"
+
+  # Git SHA tag — MUST be set explicitly at deploy time via --set global.imageTag=$SHA.
+  # Empty string forces an error if the deploy command omits --set global.imageTag.
+  # "latest" is intentionally not the default; CI always passes the commit SHA.
+  imageTag: ""
+
+  imagePullPolicy: IfNotPresent
+
+  # Kubernetes namespace
+  namespace: janmitra
+
+  # Domain base — overridden per env
+  domainBase: "janmitra.example.com"
+  adminDomain: "admin.janmitra.example.com"
+  apiDomain: "api.janmitra.example.com"
+
+  # cert-manager ClusterIssuer name.
+  # DEFAULT is letsencrypt-staging to avoid accidentally burning Let's Encrypt
+  # prod rate limits (50 certs/domain/week) during early testing.
+  # values.prod.yaml OVERRIDES this to "letsencrypt-prod".
+  # values.dev.yaml OVERRIDES this to "selfsigned-issuer" (no ACME traffic).
+  # Never set this to "letsencrypt-prod" in values.yaml — override per env only.
+  clusterIssuer: "letsencrypt-staging"
+
+  # GCP project ID (for ExternalSecrets + Cloud SQL proxy)
+  gcpProject: "janmitra-prod"
+
+  # GCP region for Cloud SQL
+  gcpRegion: "asia-south1"
+
+  # Cloud SQL instance connection name (format: project:region:instance)
+  cloudSqlInstanceName: "janmitra-prod:asia-south1:janmitra-pg-prod"
+
+  # ExternalSecrets — which SecretStore to use
+  secretStoreName: "gcp-secret-manager"
+  secretStoreKind: "ClusterSecretStore"
+
+  # Redis (Memorystore or local) — no auth in dev; AUTH in staging/prod via ESO
+  redisHost: "redis"
+  redisPort: "6379"
+
+  # Structlog level
+  logLevel: "INFO"
+
+  # Cloud SQL Auth Proxy sidecar — set to true in staging/prod
+  cloudSqlProxy:
+    enabled: false
+    image: "gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.8.0"
+
+# ---------------------------------------------------------------------------
+# Per-service configuration
+# Each key maps to the service name used in Helm template labels + filenames.
+# ---------------------------------------------------------------------------
+
+# ---- orchestrator (port 8000) -----------------------------------------------
+orchestrator:
+  enabled: true
+  name: orchestrator
+  image:
+    repository: "orchestrator"  # appended to global.imageRegistry
+  port: 8000
+  replicas: 1
+  resources:
+    requests:
+      cpu: "250m"
+      memory: "256Mi"
+    limits:
+      cpu: "1000m"
+      memory: "512Mi"
+  env:
+    LOG_LEVEL: "INFO"
+    # Secrets injected from K8s Secret 'janmitra-secrets' via envFrom
+  # Extra volumes (e.g. writable /tmp)
+  extraVolumes: []
+  extraVolumeMounts: []
+  # Health probes — all services share /healthz + /readyz
+  probes:
+    liveness:
+      path: /healthz
+      initialDelaySeconds: 10
+      periodSeconds: 15
+      failureThreshold: 3
+    readiness:
+      path: /readyz
+      initialDelaySeconds: 5
+      periodSeconds: 10
+      failureThreshold: 3
+
+# ---- social-registry (port 8001) --------------------------------------------
+socialRegistry:
+  enabled: true
+  name: social-registry
+  image:
+    repository: "social-registry"
+  port: 8001
+  replicas: 1
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "128Mi"
+    limits:
+      cpu: "500m"
+      memory: "256Mi"
+  env:
+    LOG_LEVEL: "INFO"
+  probes:
+    liveness:
+      path: /healthz
+      initialDelaySeconds: 10
+      periodSeconds: 15
+      failureThreshold: 3
+    readiness:
+      path: /readyz
+      initialDelaySeconds: 5
+      periodSeconds: 10
+      failureThreshold: 3
+
+# ---- scheme (port 8002) -----------------------------------------------------
+scheme:
+  enabled: true
+  name: scheme
+  image:
+    repository: "scheme"
+  port: 8002
+  replicas: 1
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "128Mi"
+    limits:
+      cpu: "500m"
+      memory: "256Mi"
+  env:
+    LOG_LEVEL: "INFO"
+  probes:
+    liveness:
+      path: /healthz
+      initialDelaySeconds: 10
+      periodSeconds: 15
+      failureThreshold: 3
+    readiness:
+      path: /readyz
+      initialDelaySeconds: 5
+      periodSeconds: 10
+      failureThreshold: 3
+
+# ---- grievance (port 8003) --------------------------------------------------
+grievance:
+  enabled: true
+  name: grievance
+  image:
+    repository: "grievance"
+  port: 8003
+  replicas: 1
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "128Mi"
+    limits:
+      cpu: "500m"
+      memory: "256Mi"
+  env:
+    LOG_LEVEL: "INFO"
+  probes:
+    liveness:
+      path: /healthz
+      initialDelaySeconds: 10
+      periodSeconds: 15
+      failureThreshold: 3
+    readiness:
+      path: /readyz
+      initialDelaySeconds: 5
+      periodSeconds: 10
+      failureThreshold: 3
+
+# ---- beneficiary-registry (port 8004) ---------------------------------------
+beneficiaryRegistry:
+  enabled: true
+  name: beneficiary-registry
+  image:
+    repository: "beneficiary-registry"
+  port: 8004
+  replicas: 1
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "128Mi"
+    limits:
+      cpu: "500m"
+      memory: "256Mi"
+  env:
+    LOG_LEVEL: "INFO"
+  probes:
+    liveness:
+      path: /healthz
+      initialDelaySeconds: 10
+      periodSeconds: 15
+      failureThreshold: 3
+    readiness:
+      path: /readyz
+      initialDelaySeconds: 5
+      periodSeconds: 10
+      failureThreshold: 3
+
+# ---- spar (port 8005) -------------------------------------------------------
+spar:
+  enabled: true
+  name: spar
+  image:
+    repository: "spar"
+  port: 8005
+  replicas: 1
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "128Mi"
+    limits:
+      cpu: "500m"
+      memory: "256Mi"
+  env:
+    LOG_LEVEL: "INFO"
+  probes:
+    liveness:
+      path: /healthz
+      initialDelaySeconds: 10
+      periodSeconds: 15
+      failureThreshold: 3
+    readiness:
+      path: /readyz
+      initialDelaySeconds: 5
+      periodSeconds: 10
+      failureThreshold: 3
+
+# ---- notification (port 8006) -----------------------------------------------
+notification:
+  enabled: true
+  name: notification
+  image:
+    repository: "notification"
+  port: 8006
+  replicas: 1
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "128Mi"
+    limits:
+      cpu: "250m"
+      memory: "256Mi"
+  env:
+    LOG_LEVEL: "INFO"
+  probes:
+    liveness:
+      path: /healthz
+      initialDelaySeconds: 10
+      periodSeconds: 15
+      failureThreshold: 3
+    readiness:
+      path: /readyz
+      initialDelaySeconds: 5
+      periodSeconds: 10
+      failureThreshold: 3
+
+# ---- audit (port 8007) ------------------------------------------------------
+audit:
+  enabled: true
+  name: audit
+  image:
+    repository: "audit"
+  port: 8007
+  replicas: 1
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "128Mi"
+    limits:
+      cpu: "250m"
+      memory: "256Mi"
+  env:
+    LOG_LEVEL: "INFO"
+  probes:
+    liveness:
+      path: /healthz
+      initialDelaySeconds: 10
+      periodSeconds: 15
+      failureThreshold: 3
+    readiness:
+      path: /readyz
+      initialDelaySeconds: 5
+      periodSeconds: 10
+      failureThreshold: 3
+
+# ---- asr-tts (port 8008) ----------------------------------------------------
+asrTts:
+  enabled: true
+  name: asr-tts
+  image:
+    repository: "asr-tts"
+  port: 8008
+  replicas: 1
+  resources:
+    requests:
+      cpu: "250m"
+      memory: "256Mi"
+    limits:
+      cpu: "1000m"
+      memory: "512Mi"
+  env:
+    LOG_LEVEL: "INFO"
+  probes:
+    liveness:
+      path: /healthz
+      initialDelaySeconds: 15
+      periodSeconds: 20
+      failureThreshold: 3
+    readiness:
+      path: /readyz
+      initialDelaySeconds: 10
+      periodSeconds: 10
+      failureThreshold: 3
+
+# ---- voice-gateway (port 8009) ----------------------------------------------
+voiceGateway:
+  enabled: true
+  name: voice-gateway
+  image:
+    repository: "voice-gateway"
+  port: 8009
+  replicas: 1
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "128Mi"
+    limits:
+      cpu: "500m"
+      memory: "256Mi"
+  env:
+    LOG_LEVEL: "INFO"
+  probes:
+    liveness:
+      path: /healthz
+      initialDelaySeconds: 10
+      periodSeconds: 15
+      failureThreshold: 3
+    readiness:
+      path: /readyz
+      initialDelaySeconds: 5
+      periodSeconds: 10
+      failureThreshold: 3
+
+# ---- auth-service (port 8010) -----------------------------------------------
+auth:
+  enabled: true
+  name: auth
+  image:
+    repository: "auth"
+  port: 8010
+  replicas: 1
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "128Mi"
+    limits:
+      cpu: "250m"
+      memory: "256Mi"
+  env:
+    LOG_LEVEL: "INFO"
+    # JWT expiry in seconds (24h)
+    JWT_EXPIRY_SECONDS: "86400"
+  probes:
+    liveness:
+      path: /healthz
+      initialDelaySeconds: 10
+      periodSeconds: 15
+      failureThreshold: 3
+    readiness:
+      path: /readyz
+      initialDelaySeconds: 5
+      periodSeconds: 10
+      failureThreshold: 3
+
+# ---- admin-ui (port 3000) ---------------------------------------------------
+adminUi:
+  enabled: true
+  name: admin-ui
+  image:
+    repository: "admin-ui"
+  port: 3000
+  replicas: 1
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "256Mi"
+    limits:
+      cpu: "500m"
+      memory: "512Mi"
+  env:
+    NODE_ENV: "production"
+    # NEXTAUTH_URL and NEXTAUTH_SECRET injected from K8s Secret
+  probes:
+    liveness:
+      # Next.js 15 app — custom health endpoint
+      path: /api/health
+      initialDelaySeconds: 20
+      periodSeconds: 20
+      failureThreshold: 3
+    readiness:
+      path: /api/health
+      initialDelaySeconds: 10
+      periodSeconds: 10
+      failureThreshold: 3
+
+# ---------------------------------------------------------------------------
+# Alembic migration job (pre-upgrade Helm hook)
+# ---------------------------------------------------------------------------
+migrateJob:
+  enabled: true
+  image:
+    repository: "orchestrator"  # contains the shared alembic env
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "128Mi"
+    limits:
+      cpu: "500m"
+      memory: "256Mi"
+  # Helm hook annotations
+  hookWeight: "-5"  # run before any other hook
+
+# ---------------------------------------------------------------------------
+# Prometheus monitoring
+# ---------------------------------------------------------------------------
+monitoring:
+  # Set to true when kube-prometheus-stack is installed
+  podMonitor:
+    enabled: false
+    namespace: monitoring
+    interval: "30s"
+    path: /metrics
+
+# ---------------------------------------------------------------------------
+# Ingress
+# ---------------------------------------------------------------------------
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "50m"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "300"
+    # TLS terminated at ingress; internal traffic is HTTP
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+  tls:
+    enabled: true
+    secretName: janmitra-tls
+
+# ---------------------------------------------------------------------------
+# External Secrets Operator — list of secrets to pull from GCP Secret Manager
+# ---------------------------------------------------------------------------
+externalSecrets:
+  enabled: true
+  # Refresh interval for all ExternalSecret resources
+  refreshInterval: "1h"
+  # Secrets pulled into a single K8s Secret named 'janmitra-secrets'
+  secrets:
+    - remoteKey: "janmitra-pii-key"
+      secretKey: "JANMITRA_PII_KEY"
+    - remoteKey: "janmitra-jwt-secret"
+      secretKey: "JWT_SECRET"
+    - remoteKey: "janmitra-anthropic-api-key"
+      secretKey: "ANTHROPIC_API_KEY"
+    - remoteKey: "janmitra-google-api-key"
+      secretKey: "GOOGLE_API_KEY"
+    - remoteKey: "janmitra-bhashini-api-key"
+      secretKey: "BHASHINI_API_KEY"
+    - remoteKey: "janmitra-exotel-api-key"
+      secretKey: "EXOTEL_API_KEY"
+    - remoteKey: "janmitra-exotel-api-token"
+      secretKey: "EXOTEL_API_TOKEN"
+    - remoteKey: "janmitra-langfuse-secret-key"
+      secretKey: "LANGFUSE_SECRET_KEY"
+    - remoteKey: "janmitra-langfuse-public-key"
+      secretKey: "LANGFUSE_PUBLIC_KEY"
+    - remoteKey: "janmitra-database-url"
+      secretKey: "DATABASE_URL"
+    - remoteKey: "janmitra-redis-url"
+      secretKey: "REDIS_URL"
+    - remoteKey: "janmitra-nextauth-secret"
+      secretKey: "NEXTAUTH_SECRET"

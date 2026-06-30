@@ -1,0 +1,356 @@
+# JanMitra local development stack.
+# Phase 1 infra: postgres (pgvector), redis, langfuse (+ its own postgres),
+# minio (S3-compatible object store), ollama (local LLM for synthetic data).
+# Service ports (citizen-facing apps) are NOT defined here yet — they live
+# in each service's own compose override in Phase 1 wiring.
+
+name: janmitra
+
+services:
+  postgres:
+    # pgvector/pgvector:pg15 ships pgvector + pgcrypto + uuid-ossp + pg_trgm.
+    image: pgvector/pgvector:pg15
+    container_name: janmitra-postgres
+    environment:
+      POSTGRES_USER: janmitra
+      POSTGRES_PASSWORD: janmitra_dev
+      POSTGRES_DB: janmitra
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      # Init scripts run on first boot only (when data dir is empty).
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U janmitra -d janmitra"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - janmitra-net
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: janmitra-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - janmitra-net
+    restart: unless-stopped
+
+  langfuse-db:
+    # Plain postgres — Langfuse does not need pgvector.
+    image: postgres:15
+    container_name: janmitra-langfuse-db
+    environment:
+      POSTGRES_USER: langfuse
+      POSTGRES_PASSWORD: langfuse
+      POSTGRES_DB: langfuse
+    volumes:
+      - langfuse-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U langfuse -d langfuse"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - janmitra-net
+    restart: unless-stopped
+
+  langfuse:
+    image: langfuse/langfuse:2
+    container_name: janmitra-langfuse
+    depends_on:
+      langfuse-db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://langfuse:langfuse@langfuse-db:5432/langfuse
+      NEXTAUTH_SECRET: langfuse-dev-secret-change-me
+      SALT: langfuse-dev-salt
+      NEXTAUTH_URL: http://localhost:3000
+      TELEMETRY_ENABLED: "false"
+    ports:
+      - "3000:3000"
+    networks:
+      - janmitra-net
+    restart: unless-stopped
+
+  minio:
+    image: minio/minio:latest
+    container_name: janmitra-minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-janmitra}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-janmitra_dev_change_me}
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --tries=1 -O/dev/null http://localhost:9000/minio/health/live || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - janmitra-net
+    restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: janmitra-ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama-data:/root/.ollama
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --tries=1 -O/dev/null http://localhost:11434/api/tags || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - janmitra-net
+    restart: unless-stopped
+
+  social-registry:
+    build: .
+    container_name: janmitra-social-registry
+    command: uv run uvicorn services.social_registry.main:app --host 0.0.0.0 --port 8001
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://janmitra:janmitra_dev@postgres:5432/janmitra}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      JANMITRA_PII_KEY: ${JANMITRA_PII_KEY}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "8001:8001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - janmitra-net
+    restart: unless-stopped
+
+  scheme:
+    build: .
+    container_name: janmitra-scheme
+    command: uv run uvicorn services.scheme.main:app --host 0.0.0.0 --port 8002
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://janmitra:janmitra_dev@postgres:5432/janmitra}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      JANMITRA_PII_KEY: ${JANMITRA_PII_KEY}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "8002:8002"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - janmitra-net
+    restart: unless-stopped
+
+  grievance:
+    build: .
+    container_name: janmitra-grievance
+    command: uv run uvicorn services.grievance.main:app --host 0.0.0.0 --port 8003
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://janmitra:janmitra_dev@postgres:5432/janmitra}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      JANMITRA_PII_KEY: ${JANMITRA_PII_KEY}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "8003:8003"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - janmitra-net
+    restart: unless-stopped
+
+  beneficiary-registry:
+    build: .
+    container_name: janmitra-beneficiary-registry
+    command: uv run uvicorn services.beneficiary_registry.main:app --host 0.0.0.0 --port 8004
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://janmitra:janmitra_dev@postgres:5432/janmitra}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      JANMITRA_PII_KEY: ${JANMITRA_PII_KEY}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "8004:8004"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - janmitra-net
+    restart: unless-stopped
+
+  spar:
+    build: .
+    container_name: janmitra-spar
+    command: uv run uvicorn services.spar.main:app --host 0.0.0.0 --port 8005
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://janmitra:janmitra_dev@postgres:5432/janmitra}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      JANMITRA_PII_KEY: ${JANMITRA_PII_KEY}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "8005:8005"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - janmitra-net
+    restart: unless-stopped
+
+  notification:
+    build: .
+    container_name: janmitra-notification
+    command: uv run uvicorn services.notification.main:app --host 0.0.0.0 --port 8006
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://janmitra:janmitra_dev@postgres:5432/janmitra}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      JANMITRA_PII_KEY: ${JANMITRA_PII_KEY}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "8006:8006"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - janmitra-net
+    restart: unless-stopped
+
+  audit:
+    build: .
+    container_name: janmitra-audit
+    command: uv run uvicorn services.audit.main:app --host 0.0.0.0 --port 8007
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://janmitra:janmitra_dev@postgres:5432/janmitra}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      JANMITRA_PII_KEY: ${JANMITRA_PII_KEY}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "8007:8007"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - janmitra-net
+    restart: unless-stopped
+
+  orchestrator:
+    build: .
+    container_name: janmitra-orchestrator
+    command: uv run uvicorn services.orchestrator.main:app --host 0.0.0.0 --port 8000
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://janmitra:janmitra_dev@postgres:5432/janmitra}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      JANMITRA_PII_KEY: ${JANMITRA_PII_KEY}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      JANMITRA_LOCAL_LLM: ${JANMITRA_LOCAL_LLM:-0}
+      OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
+      SCHEME_SERVICE_URL: http://scheme:8002
+      GRIEVANCE_SERVICE_URL: http://grievance:8003
+      SPAR_SERVICE_URL: http://spar:8005
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - janmitra-net
+    restart: unless-stopped
+
+  asr-tts:
+    build: .
+    container_name: janmitra-asr-tts
+    command: uv run uvicorn services.asr_tts.main:app --host 0.0.0.0 --port 8008
+    environment:
+      BHASHINI_API_KEY: ${BHASHINI_API_KEY:-}
+      BHASHINI_USER_ID: ${BHASHINI_USER_ID:-}
+      BHASHINI_PIPELINE_URL: ${BHASHINI_PIPELINE_URL:-https://meity-auth.ulcacontrib.org/ulca/apis/v0/model/getModelsPipeline}
+      JANMITRA_USE_REAL_BHASHINI: ${JANMITRA_USE_REAL_BHASHINI:-0}
+    ports:
+      - "8008:8008"
+    networks:
+      - janmitra-net
+    restart: unless-stopped
+
+  voice-gateway:
+    build: .
+    container_name: janmitra-voice-gateway
+    command: uv run uvicorn services.voice_gateway.main:app --host 0.0.0.0 --port 8009
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://janmitra:janmitra_dev@postgres:5432/janmitra}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      JANMITRA_PII_KEY: ${JANMITRA_PII_KEY}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      ASR_TTS_SERVICE_URL: http://asr-tts:8008
+      ORCHESTRATOR_SERVICE_URL: http://orchestrator:8000
+      EXOTEL_API_KEY: ${EXOTEL_API_KEY:-}
+      EXOTEL_API_TOKEN: ${EXOTEL_API_TOKEN:-}
+      EXOTEL_ACCOUNT_SID: ${EXOTEL_ACCOUNT_SID:-}
+      JANMITRA_USE_REAL_EXOTEL: ${JANMITRA_USE_REAL_EXOTEL:-0}
+    ports:
+      - "8009:8009"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - janmitra-net
+    restart: unless-stopped
+
+  auth:
+    build: .
+    container_name: janmitra-auth
+    command: uv run uvicorn services.auth.main:app --host 0.0.0.0 --port 8010
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://janmitra:janmitra_dev@postgres:5432/janmitra}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      JANMITRA_PII_KEY: ${JANMITRA_PII_KEY}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      JWT_SECRET: ${JWT_SECRET}
+    ports:
+      - "8010:8010"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - janmitra-net
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
+    driver: local
+  redis-data:
+    driver: local
+  langfuse-db-data:
+    driver: local
+  minio-data:
+    driver: local
+  ollama-data:
+    driver: local
+
+networks:
+  janmitra-net:
+    name: janmitra-net
+    driver: bridge

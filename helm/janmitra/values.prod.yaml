@@ -1,0 +1,167 @@
+# Production overrides — GKE Autopilot, asia-south1, janmitra-prod project
+# Usage: helm upgrade janmitra helm/janmitra -f values.yaml -f values.prod.yaml \
+#          --set global.imageTag=$(git rev-parse --short HEAD)
+# CAUTION: production deploy requires manual approval in GitHub Actions.
+
+global:
+  imageRegistry: "asia-south1-docker.pkg.dev/janmitra-prod/janmitra-images"
+  # imageTag: set by CI via --set global.imageTag=<sha>
+  imagePullPolicy: IfNotPresent
+  namespace: janmitra
+  domainBase: "janmitra.gov.in.odisha"
+  adminDomain: "admin.janmitra.gov.in.odisha"
+  apiDomain: "api.janmitra.gov.in.odisha"
+  clusterIssuer: "letsencrypt-prod"  # production Let's Encrypt — browser-trusted
+  gcpProject: "janmitra-prod"
+  gcpRegion: "asia-south1"
+  cloudSqlInstanceName: "janmitra-prod:asia-south1:janmitra-pg-prod"
+  redisHost: "10.10.10.5"  # Memorystore private IP for prod VPC
+  redisPort: "6379"
+  logLevel: "INFO"
+  cloudSqlProxy:
+    enabled: true
+    image: "gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.8.0"
+
+# Prod: 2 replicas for HA; orchestrator + asr-tts get more memory
+orchestrator:
+  replicas: 2
+  resources:
+    requests:
+      cpu: "500m"
+      memory: "512Mi"
+    limits:
+      cpu: "2000m"
+      memory: "1Gi"
+
+socialRegistry:
+  replicas: 2
+  resources:
+    requests:
+      cpu: "200m"
+      memory: "256Mi"
+    limits:
+      cpu: "1000m"
+      memory: "512Mi"
+
+scheme:
+  replicas: 2
+  resources:
+    requests:
+      cpu: "200m"
+      memory: "256Mi"
+    limits:
+      cpu: "1000m"
+      memory: "512Mi"
+
+grievance:
+  replicas: 2
+  resources:
+    requests:
+      cpu: "200m"
+      memory: "256Mi"
+    limits:
+      cpu: "1000m"
+      memory: "512Mi"
+
+beneficiaryRegistry:
+  replicas: 2
+  resources:
+    requests:
+      cpu: "200m"
+      memory: "256Mi"
+    limits:
+      cpu: "1000m"
+      memory: "512Mi"
+
+spar:
+  replicas: 2
+  resources:
+    requests:
+      cpu: "200m"
+      memory: "256Mi"
+    limits:
+      cpu: "1000m"
+      memory: "512Mi"
+
+notification:
+  replicas: 2
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "256Mi"
+    limits:
+      cpu: "500m"
+      memory: "512Mi"
+
+audit:
+  replicas: 2
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "256Mi"
+    limits:
+      cpu: "500m"
+      memory: "512Mi"
+
+asrTts:
+  replicas: 2
+  resources:
+    requests:
+      cpu: "500m"
+      memory: "512Mi"
+    limits:
+      cpu: "2000m"
+      memory: "1Gi"
+
+voiceGateway:
+  replicas: 2
+  resources:
+    requests:
+      cpu: "200m"
+      memory: "256Mi"
+    limits:
+      cpu: "1000m"
+      memory: "512Mi"
+
+auth:
+  replicas: 2
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "256Mi"
+    limits:
+      cpu: "500m"
+      memory: "512Mi"
+
+adminUi:
+  replicas: 2
+  resources:
+    requests:
+      cpu: "200m"
+      memory: "512Mi"
+    limits:
+      cpu: "1000m"
+      memory: "1Gi"
+
+externalSecrets:
+  enabled: true
+  refreshInterval: "1h"
+
+monitoring:
+  podMonitor:
+    enabled: true
+    namespace: monitoring
+    interval: "30s"
+
+ingress:
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "50m"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "300"
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    # HSTS
+    nginx.ingress.kubernetes.io/configuration-snippet: |
+      more_set_headers "Strict-Transport-Security: max-age=31536000; includeSubDomains";
+  tls:
+    enabled: true
+    secretName: janmitra-tls-prod
